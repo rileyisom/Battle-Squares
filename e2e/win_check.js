@@ -38,14 +38,20 @@ const { chromium } = require('playwright');
       const healthBefore =
         (await enemyTank.count()) > 0 ? await enemyTank.getAttribute('data-health') : 'destroyed';
       await page.locator('.tile.valid-target').first().click();
-      await page.waitForTimeout(200);
+      // The attack now opens the aim minigame; Escape auto-aims at mid-band,
+      // keeping damage deterministic for this regression.
+      await page.waitForSelector('.aim-overlay', { timeout: 5000 });
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(300);
       const stillThere = await enemyTank.count();
       console.log(
         `  attacked. health before=${healthBefore}, enemy tank still present after=${stillThere > 0}`
       );
 
       if ((await page.locator('#game-over-banner.hidden').count()) === 0) {
-        console.log(`  Game over banner appeared: "${await page.textContent('#game-over-message')}"`);
+        console.log(
+          `  Game over banner appeared: "${await page.textContent('#game-over-message')}"`
+        );
         await page.screenshot({ path: 'e2e/screenshots/win_banner.png' });
         break;
       }
@@ -57,7 +63,10 @@ const { chromium } = require('playwright');
     console.log(`  after end turn: ${await page.textContent('#turn-indicator')}`);
   }
 
-  console.log('End-turn button disabled:', (await page.getAttribute('#end-turn-btn', 'disabled')) !== null);
+  console.log(
+    'End-turn button disabled:',
+    (await page.getAttribute('#end-turn-btn', 'disabled')) !== null
+  );
 
   console.log('--- Console/page errors ---');
   console.log(errors.length ? errors.join('\n') : '(none)');

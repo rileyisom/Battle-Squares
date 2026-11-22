@@ -1,4 +1,11 @@
-import { runAim } from './aim.js';
+import { runAim, registerAim } from './aim.js';
+import { oscillatingAim } from './aim_gauge.js';
+
+// Wire the oscillating gauge to the player-controllable types. Enemies resolve
+// server-side with a fixed accuracy, so they never run a client minigame.
+for (const type of ['TANK', 'BOAT', 'PLANE']) {
+  registerAim(type, oscillatingAim);
+}
 
 export class GameGrid {
   constructor(rootEl, config) {
@@ -336,10 +343,12 @@ export class GameGrid {
 
     // Only the accuracy crosses the wire; the server recomputes the damage
     // band itself, so a tampered value can shift a shot within its band but
-    // never beyond it.
+    // never beyond it. The forecast is passed through so the minigame can draw
+    // its crit zone to the real crit window.
     const accuracy = await runAim(attackerEl.dataset.vehicleType, {
       attackerEl,
       targetEl: targetVehicleEl,
+      forecast: this.forecasts.get(targetId),
     });
 
     const response = await fetch(`${this.urls.attack}${attackerId}/`, {
