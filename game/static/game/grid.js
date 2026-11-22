@@ -353,8 +353,14 @@ export class GameGrid {
       return;
     }
 
+    // Anchor the hit feedback to the tile, not the sprite, so it still plays
+    // when a killing blow removes the sprite on the same frame.
+    const tile = targetVehicleEl.closest('.tile');
+    if (typeof result.damage === 'number') {
+      this._showHit(tile, result.damage, result.is_crit);
+    }
+
     if (result.target_destroyed) {
-      const tile = targetVehicleEl.closest('.tile');
       const healthBar = tile ? tile.querySelector(`[data-health-bar-for='${targetId}']`) : null;
       targetVehicleEl.remove();
       if (healthBar) healthBar.remove();
@@ -369,6 +375,29 @@ export class GameGrid {
       this.gameStatus = result.game_status;
       this._showGameOver(result.game_status);
     }
+  }
+
+  // ---------- HIT FEEDBACK ----------
+  _showHit(tileEl, amount, isCrit) {
+    if (!tileEl) return;
+
+    const float = document.createElement('div');
+    float.className = `damage-float${isCrit ? ' crit' : ''}`;
+    float.textContent = isCrit ? `${amount}!` : `${amount}`;
+    tileEl.appendChild(float);
+    // Belt-and-braces cleanup: animationend normally fires, but a backgrounded
+    // tab can drop it, so a timeout guarantees the node is removed.
+    float.addEventListener('animationend', () => float.remove());
+    setTimeout(() => float.remove(), 1200);
+
+    // A crit shakes and flashes the tile; a normal hit just pulses it.
+    const flashClass = isCrit ? 'crit-hit' : 'hit';
+    tileEl.classList.remove('hit', 'crit-hit');
+    // Force a reflow so re-adding the class restarts the animation on a
+    // rapid second hit to the same tile.
+    void tileEl.offsetWidth;
+    tileEl.classList.add(flashClass);
+    setTimeout(() => tileEl.classList.remove(flashClass), isCrit ? 450 : 250);
   }
 
   _setHealth(vehicleId, health) {

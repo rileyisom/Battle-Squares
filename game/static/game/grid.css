@@ -181,6 +181,91 @@
   font-weight: 600;
 }
 
+/* --- Hit feedback --- */
+/* Rises off the target tile and fades. Anchored to the tile (position:
+   relative already), with a high z-index so it clears neighbouring sprites
+   and health bars. */
+.damage-float {
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  transform: translateX(-50%);
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 50;
+  animation: damage-rise 0.9s ease-out forwards;
+}
+
+.damage-float.crit {
+  font-size: 22px;
+  color: #ffd24a;
+  text-shadow:
+    0 0 6px rgba(255, 170, 40, 0.9),
+    0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+@keyframes damage-rise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.8);
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -30px) scale(1);
+  }
+}
+
+/* Impact on the tile itself. Uses transform + filter rather than ::before so
+   it does not collide with the move/target outlines that live on ::before.
+   z-index lifts the shaking tile above its neighbours while it animates. */
+.tile.hit {
+  animation: tile-hit 0.25s ease;
+  z-index: 15;
+}
+
+.tile.crit-hit {
+  animation: tile-crit 0.45s ease;
+  z-index: 20;
+}
+
+@keyframes tile-hit {
+  0% {
+    filter: brightness(1.7);
+  }
+  100% {
+    filter: brightness(1);
+  }
+}
+
+@keyframes tile-crit {
+  0% {
+    transform: translate(0, 0);
+    filter: brightness(2);
+  }
+  25% {
+    transform: translate(-3px, 1px);
+  }
+  50% {
+    transform: translate(3px, -1px);
+    filter: brightness(1.5);
+  }
+  75% {
+    transform: translate(-2px, 0);
+  }
+  100% {
+    transform: translate(0, 0);
+    filter: brightness(1);
+  }
+}
+
 #game-over-banner {
   position: fixed;
   top: 0;
