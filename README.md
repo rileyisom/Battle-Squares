@@ -2,146 +2,53 @@
 
 A grid-based tactical combat game where tanks, boats, and planes battle for dominance!
 
-## Features
-- Level-based grids with terrain (land, water, dock) generated per level
-- Turn-based vehicle placement, movement, and attacks
-- Terrain-specific vehicle rules (tanks on land, boats on water, planes anywhere)
-- A simple enemy AI that attacks in range or closes distance otherwise
-- Full-elimination win/loss detection
-- Persistent, per-player game state between sessions
+**Tech stack:** Django, PostgreSQL, Tailwind CSS, vanilla JavaScript.
 
-## Tech Stack
-- Django (Python backend), PostgreSQL
-- Tailwind CSS, vanilla JavaScript frontend
+## One-time setup
 
-## First-time setup
+You need Python 3.13, Node.js and PostgreSQL installed. On Windows, the PostgreSQL installer also
+installs pgAdmin.
 
-Do this once, when you first clone the repo (or after pulling changes that touch
-dependencies, `.env`, or migrations).
+1. **Install dependencies**
 
-```bash
-git clone https://github.com/rileyisom/Battle-Squares.git
-cd Battle-Squares
-```
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\Activate.ps1        # macOS/Linux: source .venv/bin/activate
+   pip install -r requirements.txt
+   npm install
+   ```
 
-### 1. Python environment
+2. **Create the database.** In pgAdmin (or SQL Shell), create a login role named `battlesquares`
+   with a password. Then create a database named `battlesquares` with that role as its **owner**.
 
-```bash
-python -m venv .venv
-```
+3. **Configure `.env`.** Copy `.env.example` to `.env`, then fill in `SECRET_KEY` (any long random
+   string) and `DB_PASSWORD`.
 
-Activate it — Windows (PowerShell): `.venv\Scripts\Activate.ps1`; macOS/Linux: `source .venv/bin/activate`.
+4. **Set up the app**
 
-```bash
-pip install -r requirements.txt
-```
+   ```powershell
+   python manage.py migrate
+   python manage.py createsuperuser
+   ```
 
-### 2. Node dependencies
+5. **Add a level.** Start the server (below), go to http://127.0.0.1:8000/admin/ and add a level
+   under **Levels**. The map and enemies are generated automatically.
 
-Used for Tailwind and Prettier:
+## Starting the server
 
-```bash
-npm install
-```
-
-### 3. Environment variables
-
-```bash
-cp .env.example .env
-```
-
-Fill in `.env` with a real `SECRET_KEY` and your local Postgres credentials.
-
-### 4. Database
-
-Create a Postgres database and user matching your `.env` (adjust names/password as needed):
-
-```bash
-psql -c "CREATE DATABASE battlesquares;"
-psql -c "CREATE USER battlesquares WITH PASSWORD 'your-password-here';"
-psql -c "GRANT ALL PRIVILEGES ON DATABASE battlesquares TO battlesquares;"
-```
-
-Then apply migrations:
-
-```bash
-python manage.py migrate
-```
-
-### 5. Tailwind CSS (optional for a quick start)
-
-A pre-built stylesheet is already checked in at `theme/static/css/dist/styles.css`, so you can skip
-this step to just get the app running. To actively develop styles:
-
-```bash
-python manage.py tailwind install
-python manage.py tailwind start
-```
-
-### 6. Create an account
-
-```bash
-python manage.py createsuperuser   # for /admin/ access and logging into the game itself
-```
-
-## Running the server / testing the app
-
-Do this every time you come back to work on the game.
-
-### 1. Activate the virtualenv
-
-Windows (PowerShell): `.venv\Scripts\Activate.ps1`; macOS/Linux: `source .venv/bin/activate`.
-
-Your prompt should show a `(.venv)` prefix once it's active. If activation fails on Windows with a
-"running scripts is disabled" error, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once
-and try again.
-
-### 2. Start the dev server
-
-```bash
+```powershell
+.venv\Scripts\Activate.ps1           # macOS/Linux: source .venv/bin/activate
 python manage.py runserver
 ```
 
-Visit `http://127.0.0.1:8000/` — it redirects to `/login/`, since the game requires an account. Log
-in with the superuser you created during setup (or any other account you've created).
+Open http://127.0.0.1:8000/ and log in with your superuser. Press **Ctrl+C** to stop the server.
 
-### 3. Run the automated tests
+If you forget a password, run `python manage.py changepassword <username>`.
 
-Django unit tests:
+## Tests
 
-```bash
+```powershell
 python manage.py test
 ```
 
-Playwright end-to-end regression checks that drive the actual grid UI in a browser (combat loop,
-win/loss, reset). One-time setup, from the `e2e/` folder:
-
-```bash
-cd e2e
-npm install
-npx playwright install chromium
-```
-
-Then, from the project root, with the dev server running (`--noreload` avoids Windows
-file-watcher issues; restart manually after backend changes):
-
-```bash
-./.venv/Scripts/python.exe manage.py runserver 127.0.0.1:8000 --noreload
-```
-
-And in another terminal, from the project root, run each check (each `setup_scenarios.py` call
-resets a known DB state on a dedicated `combattest` test account before the matching script
-exercises it):
-
-```bash
-./.venv/Scripts/python.exe e2e/setup_scenarios.py placed
-node e2e/combat_check.js
-
-./.venv/Scripts/python.exe e2e/setup_scenarios.py tight_win
-node e2e/win_check.js
-
-./.venv/Scripts/python.exe e2e/setup_scenarios.py mid_battle
-node e2e/reset_check.js
-```
-
-See `e2e/README.md` for what each check covers.
+To run the browser checks, see `e2e/README.md`.
