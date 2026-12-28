@@ -341,6 +341,44 @@ class EnemyTurnEventLogTests(BoardTestCase):
         self.assertEqual(data["board"]["current_phase"], "PLAYER")
 
 
+class EnemyTargetingTests(BoardTestCase):
+    def attack_target(self, events):
+        attacks = [e for e in events if e["type"] == "attack"]
+        self.assertEqual(len(attacks), 1)
+        return attacks[0]["target_id"]
+
+    def test_prefers_a_kill_over_a_healthier_target(self):
+        # Both adjacent; the weak plane dies to one shot, the tank does not.
+        self.vehicle("TANK", 1, 2)
+        weak = self.vehicle("PLANE", 3, 2, health=5)
+        self.vehicle("ENEMY_TANK", 2, 2)
+
+        events = combat.run_enemy_turn(self.state)
+
+        self.assertEqual(self.attack_target(events), weak.id)
+
+    def test_without_a_kill_prefers_the_weakest_target(self):
+        self.vehicle("TANK", 1, 2, health=90)
+        weaker = self.vehicle("TANK", 3, 2, health=60)
+        self.vehicle("ENEMY_TANK", 2, 2)
+
+        events = combat.run_enemy_turn(self.state)
+
+        self.assertEqual(self.attack_target(events), weaker.id)
+
+    def test_moves_to_finish_a_weak_unit_over_the_nearest_one(self):
+        # A healthy tank is nearest; a nearly dead one is a little farther
+        # but still reachable with move 2 + range 1.
+        self.vehicle("TANK", 3, 2)  # 2 tiles away
+        weak = self.vehicle("TANK", 5, 3, health=3)  # 3 tiles away
+        self.vehicle("ENEMY_TANK", 3, 0)
+
+        events = combat.run_enemy_turn(self.state)
+
+        self.assertEqual(self.attack_target(events), weak.id)
+        self.assertIsNone(self.reload(weak))
+
+
 class DamageResolutionTests(BoardTestCase):
     def test_crit_fires_exactly_at_the_crit_threshold(self):
         band = {"min": 10, "max": 20, "crit_damage": 25, "crit_zone": 0.1}

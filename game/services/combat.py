@@ -464,21 +464,57 @@ def check_game_over(player_state):
     return player_state.status
 
 
-def _choose_enemy_move(enemy, player_vehicles, candidates):
+def _target_priority(enemy, target, enemy_allies, player_vehicles, moved):
+    """
+    How much an enemy wants to shoot `target` from where it currently stands.
+    Higher sorts first: a kill beats everything, then the weakest unit, then
+    the most damage dealt, then the least return fire taken.
+    """
+    band = damage_band(enemy, target, enemy_allies, moved=moved)
+    damage = resolve_damage(band, ENEMY_ACCURACY)["damage"]
+    kills = damage >= target.health
+    counter = 0 if kills else (return_fire_damage(target, enemy, player_vehicles) or 0)
+    return (kills, -target.health, damage, -counter)
+
+
+def _choose_target(enemy, targets, enemy_allies, player_vehicles):
+    """The in-range player unit this enemy should shoot."""
+    return max(
+        targets,
+        key=lambda t: _target_priority(enemy, t, enemy_allies, player_vehicles, enemy.has_moved),
+    )
+
+
+def _choose_enemy_move(enemy, player_vehicles, candidates, enemy_allies):
     """
     Where an enemy with nothing in range should move, or None to hold.
 
-    Prefers a tile it can fire from this turn (move-then-attack); failing
-    that, the tile that closes the most distance on the nearest player unit.
+    Prefers the tile that sets up the best shot this turn (move-then-attack),
+    judged with the same priorities as choosing a target, so it will go out
+    of its way to finish a weakened unit. Failing any shot, it closes the most
+    distance on the nearest player unit.
     """
     nearest = min(player_vehicles, key=lambda p: distance(enemy.tile, p.tile))
-    firing = [
-        c
-        for c in candidates
-        if any(in_attack_range(enemy.vehicle_type, c, p.tile) for p in player_vehicles)
-    ]
-    if firing:
-        return min(firing, key=lambda t: distance(t, nearest.tile))
+
+    origin = enemy.tile
+    best_tile, best_score = None, None
+    try:
+        for tile in candidates:
+            enemy.tile = tile  # evaluate shots as if standing here
+            in_range = valid_attack_targets(enemy, player_vehicles)
+            if not in_range:
+                continue
+            shot = max(
+                _target_priority(enemy, t, enemy_allies, player_vehicles, True) for t in in_range
+            )
+            # Among equally good shots, prefer the shorter trip.
+            score = (shot, -distance(origin, tile))
+            if best_score is None or score > best_score:
+                best_tile, best_score = tile, score
+    finally:
+        enemy.tile = origin
+    if best_tile is not None:
+        return best_tile
 
     current = distance(enemy.tile, nearest.tile)
     closer = [c for c in candidates if distance(c, nearest.tile) < current]
@@ -519,6 +555,12 @@ def run_enemy_turn(player_state):
         if not player_vehicles:
             break
 
+        # Re-read each time so a unit killed by return fire earlier this turn
+        # can't flank.
+        enemy_allies = list(
+            player_state.vehicles.filter(is_enemy=True).select_related("tile")
+        )
+
         # has_moved describes this enemy's latest turn, so it resets here —
         # that's what lets an enemy tank stay dug in through the player's turn.
         enemy.has_moved = False
@@ -535,7 +577,9 @@ def run_enemy_turn(player_state):
                 enemy, board_tiles, occupied_tile_ids, player_tile_ids
             )
             destination = (
-                _choose_enemy_move(enemy, player_vehicles, candidates) if candidates else None
+                _choose_enemy_move(enemy, player_vehicles, candidates, enemy_allies)
+                if candidates
+                else None
             )
             if destination is not None:
                 events.append(
@@ -555,13 +599,9 @@ def run_enemy_turn(player_state):
         enemy.save()
 
         if targets:
-            target = min(targets, key=lambda p: distance(enemy.tile, p.tile))
+            target = _choose_target(enemy, targets, enemy_allies, player_vehicles)
             # Enemies take the identical resolution path as the player; their
-            # fixed accuracy is the difficulty dial. Allies are re-read so a
-            # unit killed by return fire earlier this turn can't flank.
-            enemy_allies = list(
-                player_state.vehicles.filter(is_enemy=True).select_related("tile")
-            )
+            # fixed accuracy is the difficulty dial.
             # Captured before apply_damage, which clears pk on deletion.
             attacker_id, target_id = enemy.id, target.id
             outcome = apply_damage(
