@@ -53,6 +53,15 @@ def mark_game_started(request, level_id):
     return json_error("Invalid request", 500)
 
 
+def _enemy_tile_ids(player_state):
+    """Tiles a player unit can't path through: those holding enemy units."""
+    return set(
+        player_state.vehicles.filter(is_enemy=True, tile__isnull=False).values_list(
+            "tile_id", flat=True
+        )
+    )
+
+
 def _get_active_player_state(user, level_id):
     """Fetch the PlayerLevelState for an in-progress, started game, or raise ValueError."""
     player_state = get_object_or_404(PlayerLevelState, user=user, level_id=level_id)
@@ -85,7 +94,9 @@ def vehicle_actions(request, vehicle_id):
             for v in player_state.vehicles.exclude(pk=vehicle.pk)
             if v.tile_id is not None
         }
-        moves = combat.valid_move_tiles(vehicle, board_tiles, occupied_tile_ids)
+        moves = combat.valid_move_tiles(
+            vehicle, board_tiles, occupied_tile_ids, _enemy_tile_ids(player_state)
+        )
 
         enemies = list(
             player_state.vehicles.filter(is_enemy=True).select_related("tile")
@@ -151,7 +162,9 @@ def move_vehicle(request, vehicle_id):
             for v in player_state.vehicles.exclude(pk=vehicle.pk)
             if v.tile_id is not None
         }
-        moves = combat.valid_move_tiles(vehicle, board_tiles, occupied_tile_ids)
+        moves = combat.valid_move_tiles(
+            vehicle, board_tiles, occupied_tile_ids, _enemy_tile_ids(player_state)
+        )
         if not any(t.id == tile_id for t in moves):
             return json_error("Invalid move.", 400)
 

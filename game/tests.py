@@ -68,6 +68,107 @@ class RangeTests(BoardTestCase):
         self.assertFalse(combat.in_attack_range("TANK", tile, tile))
 
 
+class PathfindingTests(BoardTestCase):
+    def board_tiles(self):
+        return list(self.tiles.values())
+
+    def moves(self, vehicle):
+        occupied = set(
+            PlayerVehicle.objects.exclude(pk=vehicle.pk).values_list("tile_id", flat=True)
+        )
+        blocking = set(
+            PlayerVehicle.objects.exclude(pk=vehicle.pk)
+            .filter(is_enemy=not vehicle.is_enemy)
+            .values_list("tile_id", flat=True)
+        )
+        tiles = combat.valid_move_tiles(vehicle, self.board_tiles(), occupied, blocking)
+        return {(t.x, t.y) for t in tiles}
+
+    def river_at_x(self, x):
+        for y in range(self.height):
+            self.set_terrain(x, y, Tile.TerrainType.WATER)
+
+    def test_open_ground_matches_plain_distance(self):
+        tank = self.vehicle("TANK", 2, 2)
+        expected = {
+            (x, y)
+            for x in range(6)
+            for y in range(6)
+            if max(abs(x - 2), abs(y - 2)) <= 2 and (x, y) != (2, 2)
+        }
+        self.assertEqual(self.moves(tank), expected)
+
+    def test_tank_cannot_hop_a_river(self):
+        self.river_at_x(3)
+        tank = self.vehicle("TANK", 2, 2)
+        self.assertFalse(any(x >= 4 for x, _ in self.moves(tank)))
+
+    def test_boat_cannot_cross_a_land_strip(self):
+        for y in range(self.height):
+            for x in range(self.width):
+                if x != 3:
+                    self.set_terrain(x, y, Tile.TerrainType.WATER)
+        boat = self.vehicle("BOAT", 2, 2)
+        self.assertFalse(any(x >= 4 for x, _ in self.moves(boat)))
+
+    def test_plane_flies_over_rivers_and_enemies(self):
+        self.river_at_x(3)
+        self.vehicle("ENEMY_TANK", 3, 2)
+        plane = self.vehicle("PLANE", 2, 2)
+        moves = self.moves(plane)
+        self.assertIn((5, 2), moves)
+        self.assertIn((3, 3), moves)  # water is fine for a plane
+        self.assertNotIn((3, 2), moves)  # but not an occupied tile
+
+    def test_enemies_block_the_path(self):
+        # A corridor one tile wide, plugged by an enemy.
+        for y in range(self.height):
+            for x in range(self.width):
+                if y != 2:
+                    self.set_terrain(x, y, Tile.TerrainType.WATER)
+        self.vehicle("ENEMY_TANK", 3, 2)
+        tank = self.vehicle("TANK", 2, 2)
+        self.assertEqual(self.moves(tank), {(1, 2), (0, 2)})
+
+    def test_allies_can_be_passed_through_but_not_landed_on(self):
+        for y in range(self.height):
+            for x in range(self.width):
+                if y != 2:
+                    self.set_terrain(x, y, Tile.TerrainType.WATER)
+        self.vehicle("TANK", 3, 2)  # an ally blocking the corridor
+        tank = self.vehicle("TANK", 2, 2)
+        moves = self.moves(tank)
+        self.assertIn((4, 2), moves)
+        self.assertNotIn((3, 2), moves)
+
+    def test_no_diagonal_squeeze_between_obstacles(self):
+        # Water at (3,2) and (2,3): the diagonal from (2,2) to (3,3) would slip
+        # between them. No other two-step route reaches (3,3).
+        self.set_terrain(3, 2, Tile.TerrainType.WATER)
+        self.set_terrain(2, 3, Tile.TerrainType.WATER)
+        tank = self.vehicle("TANK", 2, 2)
+        self.assertNotIn((3, 3), self.moves(tank))
+
+    def test_move_api_rejects_a_river_hop(self):
+        self.river_at_x(3)
+        tank = self.vehicle("TANK", 2, 2)
+        self.vehicle("ENEMY_TANK", 5, 5)
+        self.client.force_login(self.user)
+        response = self.client.post(
+            reverse("move_vehicle", args=[tank.pk]),
+            data=json.dumps({"tile_id": self.tiles[(4, 2)].id}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_enemy_ai_does_not_hop_a_river(self):
+        self.river_at_x(3)
+        self.vehicle("TANK", 5, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 2)
+        combat.run_enemy_turn(self.state)
+        self.assertLessEqual(self.reload(enemy).tile.x, 2)
+
+
 class DamageResolutionTests(BoardTestCase):
     def test_crit_fires_exactly_at_the_crit_threshold(self):
         band = {"min": 10, "max": 20, "crit_damage": 25, "crit_zone": 0.1}

@@ -118,20 +118,69 @@ def _terrain_allowed(vehicle_type, terrain_type):
     return True  # PLANE can go anywhere
 
 
-def valid_move_tiles(vehicle, all_tiles, occupied_tile_ids):
-    """all_tiles: iterable of Tile (excluding DOCK tiles - movement is on-board only)."""
+_STEPS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (dx, dy) != (0, 0)]
+
+
+def valid_move_tiles(vehicle, all_tiles, occupied_tile_ids, blocking_tile_ids=None):
+    """
+    Tiles this vehicle can end its move on this turn.
+
+    all_tiles: the board's Tiles, excluding DOCK (movement is on-board only).
+    occupied_tile_ids: every tile with a vehicle on it — never a destination.
+    blocking_tile_ids: tiles that can't be passed *through* — normally those
+    holding the opposing side's units, so a unit can slip past its own allies
+    but not through an enemy line. Defaults to every occupied tile.
+
+    Ground and sea units path step by step (king moves, matching the
+    Chebyshev metric) through terrain they can legally stand on, so a tank
+    can't hop a river and a boat can't cross a strip of land. A diagonal step
+    can't squeeze between two impassable tiles, which would let a tank slip
+    across a diagonal line of water. Planes fly over terrain and units alike,
+    so their reach is a plain distance check.
+    """
+    if blocking_tile_ids is None:
+        blocking_tile_ids = occupied_tile_ids
     stats = vehicle_stats(vehicle.vehicle_type)
     origin = vehicle.tile
-    moves = []
-    for tile in all_tiles:
-        if tile.id == origin.id or tile.id in occupied_tile_ids:
-            continue
-        if distance(origin, tile) > stats["move_range"]:
-            continue
-        if not _terrain_allowed(vehicle.vehicle_type, tile.terrain_type):
-            continue
-        moves.append(tile)
-    return moves
+    move_range = stats["move_range"]
+
+    def can_end_on(tile):
+        return (
+            tile.id != origin.id
+            and tile.id not in occupied_tile_ids
+            and _terrain_allowed(vehicle.vehicle_type, tile.terrain_type)
+        )
+
+    if base_type(vehicle.vehicle_type) == "PLANE":
+        return [t for t in all_tiles if can_end_on(t) and distance(origin, t) <= move_range]
+
+    by_xy = {(t.x, t.y): t for t in all_tiles}
+
+    def passable(x, y):
+        tile = by_xy.get((x, y))
+        return (
+            tile is not None
+            and tile.id not in blocking_tile_ids
+            and _terrain_allowed(vehicle.vehicle_type, tile.terrain_type)
+        )
+
+    # Breadth-first search out to move_range steps.
+    seen = {(origin.x, origin.y)}
+    frontier = [(origin.x, origin.y)]
+    for _ in range(move_range):
+        next_frontier = []
+        for x, y in frontier:
+            for dx, dy in _STEPS:
+                nx, ny = x + dx, y + dy
+                if (nx, ny) in seen or not passable(nx, ny):
+                    continue
+                if dx and dy and not (passable(x + dx, y) or passable(x, y + dy)):
+                    continue  # no squeezing diagonally between two obstacles
+                seen.add((nx, ny))
+                next_frontier.append((nx, ny))
+        frontier = next_frontier
+
+    return [by_xy[xy] for xy in seen if xy in by_xy and can_end_on(by_xy[xy])]
 
 
 def in_attack_range(vehicle_type, from_tile, to_tile):
@@ -436,7 +485,8 @@ def run_enemy_turn(player_state):
             for v in player_state.vehicles.exclude(pk=enemy.pk)
             if v.tile_id is not None
         }
-        candidates = valid_move_tiles(enemy, board_tiles, occupied_tile_ids)
+        player_tile_ids = {p.tile_id for p in player_vehicles if p.tile_id is not None}
+        candidates = valid_move_tiles(enemy, board_tiles, occupied_tile_ids, player_tile_ids)
         if not candidates:
             continue
 
