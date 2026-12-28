@@ -241,15 +241,21 @@ export class GameGrid {
       return;
     }
 
-    // Spelled out because move and attack range differ for some types (the
-    // plane can fly a ring further than it can shoot), which otherwise reads
+    // Spelled out because move and attack range differ for every type (the
+    // plane flies four but strikes only adjacent tiles), which otherwise reads
     // as the game refusing to target a perfectly reachable enemy.
-    const splitRange =
-      info.move_range !== info.attack_range
-        ? `<div class="unit-hint">Moves ${info.move_range}, shoots ${info.attack_range} — only the shaded tiles are in firing range.</div>`
-        : '';
-    const noTargets =
-      this.selectedTargetCount === 0 ? `<div class="unit-hint">No targets in range.</div>` : '';
+    const minRange = info.min_range || 1;
+    const shoot = minRange > 1 ? `${minRange}–${info.attack_range}` : `${info.attack_range}`;
+    const hints = [];
+    if (info.has_moved) {
+      hints.push('Already moved — it can still fire, at reduced shot quality.');
+    } else {
+      hints.push('Move first, then fire — or fire from here for a better shot.');
+    }
+    if (minRange > 1) hints.push(`Can't hit anything closer than ${minRange} tiles.`);
+    hints.push('Shaded tiles are in firing range.');
+    if (this.selectedTargetCount === 0) hints.push('No targets in range.');
+    const hintHtml = hints.map((h) => `<div class="unit-hint">${h}</div>`).join('');
 
     this.infoPanel.innerHTML = `
       <div class="forecast">
@@ -261,9 +267,9 @@ export class GameGrid {
           <span>Move</span><strong>${info.move_range}</strong>
         </div>
         <div class="forecast-row">
-          <span>Shoot</span><strong>${info.attack_range}</strong>
+          <span>Shoot</span><strong>${shoot}</strong>
         </div>
-        ${splitRange}${noTargets}
+        ${hintHtml}
       </div>
     `;
   }
@@ -311,7 +317,9 @@ export class GameGrid {
         <div class="forecast-quality">
           <div class="forecast-quality-fill ${qualityClass}" style="width: ${quality}%"></div>
         </div>
-        <div class="forecast-quality-label">Shot quality ${quality}%</div>
+        <div class="forecast-quality-label">Shot quality ${quality}%${
+          forecast.moved ? ' (moved this turn)' : ''
+        }</div>
         <div class="forecast-lethality ${lethality[1]}">${lethality[0]}</div>
       </div>
     `;
@@ -337,9 +345,16 @@ export class GameGrid {
     tileEl.appendChild(vehicleEl);
     if (healthBar) tileEl.appendChild(healthBar);
     vehicleEl.dataset.tileId = tileId;
-    vehicleEl.classList.add('acted');
-
     this._clearSelection();
+
+    // Moving doesn't end the unit's turn: reselect it so any targets now in
+    // range light up. With nothing to shoot, it's done for the turn.
+    await this._selectVehicle(vehicleEl);
+    if (this.selectedVehicleEl === vehicleEl && this.selectedTargetCount === 0) {
+      vehicleEl.classList.add('acted');
+      this._clearSelection();
+      this._showPanelMessage('Moved. No targets in range from here.');
+    }
   }
 
   async _attack(targetVehicleEl) {

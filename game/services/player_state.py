@@ -45,7 +45,7 @@ def reset_player_state(player_state, dock_tiles):
     """
     Reset a player's level state back to pre-battle: clears turn/phase/status,
     restores every vehicle's health and dock/starting position (recreating any
-    that were destroyed in battle), and clears the has_acted flag.
+    that were destroyed in battle), and clears the has_acted/has_moved flags.
     """
     player_state.game_started = False
     player_state.turn_number = 1
@@ -64,6 +64,7 @@ def reset_player_state(player_state, dock_tiles):
             pv.tile = sv.tile
             pv.health = max_health
             pv.has_acted = False
+            pv.has_moved = False
             pv.save()
         else:
             to_create.append(

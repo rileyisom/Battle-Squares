@@ -88,7 +88,12 @@ class PlayerVehicle(models.Model):
     vehicle_type = models.CharField(max_length=20, choices=StartingVehicle.VehicleType.choices)
     is_enemy = models.BooleanField(default=False)
     health = models.IntegerField(default=100)
+    # Done for the turn (it has attacked). A unit may move and then attack,
+    # but not attack and then move.
     has_acted = models.BooleanField(default=False)
+    # Moved during its side's most recent turn. Gates moving twice, applies
+    # the fire-after-moving penalty, and decides a tank's dig-in cover.
+    has_moved = models.BooleanField(default=False)
 
     def __str__(self):
         return (

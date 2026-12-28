@@ -169,6 +169,135 @@ class PathfindingTests(BoardTestCase):
         self.assertLessEqual(self.reload(enemy).tile.x, 2)
 
 
+class VehicleRoleTests(BoardTestCase):
+    def water_everywhere_but(self, *land):
+        for (x, y) in self.tiles:
+            if (x, y) not in land:
+                self.set_terrain(x, y, Tile.TerrainType.WATER)
+
+    def test_boat_has_a_blind_spot(self):
+        self.water_everywhere_but()
+        boat = self.vehicle("BOAT", 2, 2)
+        adjacent = self.vehicle("ENEMY_BOAT", 3, 3)
+        two_out = self.vehicle("ENEMY_BOAT", 4, 2)
+        three_out = self.vehicle("ENEMY_BOAT", 2, 5)
+        targets = combat.valid_attack_targets(boat, [adjacent, two_out, three_out])
+        self.assertEqual(set(targets), {two_out, three_out})
+
+    def test_plane_must_be_adjacent_to_strike(self):
+        plane = self.vehicle("PLANE", 2, 2)
+        near = self.vehicle("ENEMY_TANK", 3, 2)
+        far = self.vehicle("ENEMY_TANK", 4, 2)
+        self.assertEqual(combat.valid_attack_targets(plane, [near, far]), [near])
+
+    def test_plane_diving_into_a_boats_blind_spot_takes_no_return_fire(self):
+        self.water_everywhere_but()
+        plane = self.vehicle("PLANE", 2, 2)
+        boat = self.vehicle("ENEMY_BOAT", 2, 3)
+        self.assertIsNone(combat.return_fire_damage(boat, plane))
+
+    def test_firing_after_moving_lowers_shot_quality(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        still = combat.damage_band(tank, enemy, moved=False)
+        moved = combat.damage_band(tank, enemy, moved=True)
+        self.assertLess(moved["quality"], still["quality"])
+        self.assertLess(moved["crit_zone"], still["crit_zone"])
+        self.assertLessEqual(moved["min"], still["min"])
+        self.assertEqual(moved["max"], still["max"])  # the ceiling is tactics, not timing
+
+    def test_dug_in_tank_takes_less_damage(self):
+        attacker = self.vehicle("ENEMY_TANK", 2, 1)
+        tank = self.vehicle("TANK", 2, 2)
+        dug_in = combat.damage_band(attacker, tank)["max"]
+        tank.has_moved = True
+        exposed = combat.damage_band(attacker, tank)["max"]
+        self.assertLess(dug_in, exposed)
+
+
+class MoveThenAttackApiTests(BoardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+
+    def post(self, name, vehicle, payload):
+        return self.client.post(
+            reverse(name, args=[vehicle.pk]),
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+    def test_move_then_attack(self):
+        tank = self.vehicle("TANK", 2, 4)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        moved = self.post("move_vehicle", tank, {"tile_id": self.tiles[(2, 2)].id})
+        self.assertEqual(moved.status_code, 200)
+        actions = self.client.get(reverse("vehicle_actions", args=[tank.pk])).json()
+        self.assertEqual(actions["moves"], [])
+        self.assertTrue(actions["targets"][0]["moved"])
+
+        attacked = self.post("attack", tank, {"target_id": enemy.pk, "accuracy": 0.5})
+        self.assertEqual(attacked.status_code, 200)
+        self.assertTrue(self.reload(tank).has_acted)
+
+    def test_cannot_move_twice(self):
+        tank = self.vehicle("TANK", 2, 4)
+        self.vehicle("ENEMY_TANK", 5, 0)
+        self.post("move_vehicle", tank, {"tile_id": self.tiles[(2, 3)].id})
+        again = self.post("move_vehicle", tank, {"tile_id": self.tiles[(2, 2)].id})
+        self.assertEqual(again.status_code, 400)
+
+    def test_cannot_move_after_attacking(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        self.post("attack", tank, {"target_id": enemy.pk, "accuracy": 0.5})
+        move = self.post("move_vehicle", tank, {"tile_id": self.tiles[(2, 4)].id})
+        self.assertEqual(move.status_code, 400)
+
+    def test_end_turn_clears_moved_and_acted(self):
+        tank = self.vehicle("TANK", 0, 5)
+        self.vehicle("ENEMY_TANK", 5, 0)
+        self.post("move_vehicle", tank, {"tile_id": self.tiles[(0, 4)].id})
+        self.client.post(reverse("end_turn", args=[self.level.pk]))
+        tank = self.reload(tank)
+        self.assertFalse(tank.has_moved)
+        self.assertFalse(tank.has_acted)
+
+
+class EnemyMoveThenAttackTests(BoardTestCase):
+    def test_enemy_closes_in_and_fires_in_one_turn(self):
+        tank = self.vehicle("TANK", 2, 4)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        combat.run_enemy_turn(self.state)
+
+        enemy = self.reload(enemy)
+        self.assertTrue(enemy.has_moved)
+        self.assertEqual(combat.distance(enemy.tile, self.tiles[(2, 4)]), 1)
+        self.assertLess(self.reload(tank).health, 100)
+
+    def test_enemy_boat_backs_out_of_its_blind_spot_to_fire(self):
+        for (x, y) in self.tiles:
+            self.set_terrain(x, y, Tile.TerrainType.WATER)
+        boat = self.vehicle("BOAT", 2, 2)
+        enemy = self.vehicle("ENEMY_BOAT", 2, 3)
+
+        combat.run_enemy_turn(self.state)
+
+        enemy = self.reload(enemy)
+        self.assertIn(combat.distance(enemy.tile, boat.tile), (2, 3))
+        self.assertLess(self.reload(boat).health, 100)
+
+    def test_enemy_that_stays_put_is_not_marked_moved(self):
+        self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        enemy.has_moved = True
+        enemy.save()
+        combat.run_enemy_turn(self.state)
+        self.assertFalse(self.reload(enemy).has_moved)
+
+
 class DamageResolutionTests(BoardTestCase):
     def test_crit_fires_exactly_at_the_crit_threshold(self):
         band = {"min": 10, "max": 20, "crit_damage": 25, "crit_zone": 0.1}

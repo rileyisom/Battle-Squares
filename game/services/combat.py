@@ -2,17 +2,19 @@ import math
 
 from ..models import PlayerLevelState, PlayerVehicle
 
-# Move ranges were cut from the pre-Chebyshev values (2/3/4) because switching
-# metrics doubled the reachable area at the same range number. TANK was then
-# put back to 2 after playtesting: at 1 it could only shift a single tile per
-# turn and took nine turns to cross a 10x10 board, which made it feel inert.
-# It now ties BOAT on raw area, and that is fine — one is land-locked and the
-# other water-locked, so they rarely contest the same tiles, and their real
-# identities are reach (1 vs 2) and damage (25 vs 20), not mobility.
+# Each type's identity comes from its threat range (move + attack range, since
+# a unit can move and then fire) and from the counter triangle made spatial:
+#   TANK  — tough brawler. Slow, point-blank only; digs in when it holds still.
+#   BOAT  — artillery. Fast on (restrictive) water and out-ranges the tank, but
+#           has a blind spot: it can't hit adjacent tiles (min_range 2).
+#   PLANE — fast, fragile striker. Flies anywhere but must come adjacent to
+#           strike, which puts it inside a tank's reach (and return fire).
+# So BOAT shells TANK from out of reach, PLANE dives into BOAT's blind spot,
+# and TANK punishes the PLANE that has to come close.
 VEHICLE_STATS = {
-    "TANK": {"max_health": 100, "move_range": 2, "attack_range": 1, "damage": 25},
-    "BOAT": {"max_health": 100, "move_range": 2, "attack_range": 2, "damage": 20},
-    "PLANE": {"max_health": 75, "move_range": 3, "attack_range": 2, "damage": 30},
+    "TANK": {"max_health": 100, "move_range": 2, "min_range": 1, "attack_range": 1, "damage": 25},
+    "BOAT": {"max_health": 100, "move_range": 3, "min_range": 2, "attack_range": 3, "damage": 20},
+    "PLANE": {"max_health": 75, "move_range": 4, "min_range": 1, "attack_range": 1, "damage": 30},
 }
 
 # --- Damage tuning -------------------------------------------------------
@@ -39,6 +41,17 @@ COUNTERS = {"TANK": "PLANE", "PLANE": "BOAT", "BOAT": "TANK"}
 # board once a battle starts, so they carry no combat meaning.
 TERRAIN_COVER = {"WATER": 0.0, "LAND": 0.15}
 
+# Extra damage reduction for a TANK that didn't move on its side's last turn.
+# Rewards holding a position, and gives the tank a reason to sit still rather
+# than always rushing.
+DIG_IN_COVER = 0.15
+
+# Shot quality lost by firing after moving this turn. Lower quality widens the
+# damage band, shrinks the crit window and speeds up the aim marker — the
+# classic tension between holding still for a good shot and repositioning for
+# a worse one.
+MOVED_QUALITY_PENALTY = 0.25
+
 # Band width, as a fraction below the ceiling, interpolated by shot quality.
 MAX_SPREAD = 0.60  # worst-case shot: anything from 40% of ceiling upward
 MIN_SPREAD = 0.15  # best-case shot: reliably near the ceiling
@@ -58,7 +71,7 @@ QUALITY_WEIGHTS = {"range": 0.30, "matchup": 0.30, "cover": 0.20, "flank": 0.20}
 QUALITY_FACTOR_MIN = {
     "range": 0.0,
     "matchup": 0.25,
-    "cover": 1.0 - max(TERRAIN_COVER.values()),
+    "cover": 1.0 - max(TERRAIN_COVER.values()) - DIG_IN_COVER,
     "flank": 0.5,
 }
 _QUALITY_RAW_MIN = sum(QUALITY_WEIGHTS[k] * QUALITY_FACTOR_MIN[k] for k in QUALITY_WEIGHTS)
@@ -192,7 +205,8 @@ def in_attack_range(vehicle_type, from_tile, to_tile):
     """
     if from_tile is None or to_tile is None or from_tile.id == to_tile.id:
         return False
-    return distance(from_tile, to_tile) <= vehicle_stats(vehicle_type)["attack_range"]
+    stats = vehicle_stats(vehicle_type)
+    return stats["min_range"] <= distance(from_tile, to_tile) <= stats["attack_range"]
 
 
 def tiles_in_attack_range(vehicle, all_tiles):
@@ -239,10 +253,14 @@ def parse_accuracy(value):
 
 
 def _cover(defender):
-    """Damage reduction from the terrain the defender is standing on."""
-    if base_type(defender.vehicle_type) == "PLANE" or defender.tile is None:
+    """Damage reduction from the defender's terrain, plus a tank's dig-in."""
+    kind = base_type(defender.vehicle_type)
+    if kind == "PLANE" or defender.tile is None:
         return 0.0
-    return TERRAIN_COVER.get(defender.tile.terrain_type, 0.0)
+    cover = TERRAIN_COVER.get(defender.tile.terrain_type, 0.0)
+    if kind == "TANK" and not defender.has_moved:
+        cover += DIG_IN_COVER
+    return cover
 
 
 def _matchup(attacker_type, defender_type):
@@ -272,26 +290,28 @@ def _flank_score(attacker, defender, allies):
     return 0.5
 
 
-def damage_band(attacker, defender, allies=()):
+def damage_band(attacker, defender, allies=(), moved=False):
     """
     The damage envelope for one attack, before aim is applied.
 
     This is the single source of truth for both the forecast shown in the UI
     and the damage actually dealt, so the two can never drift apart. `allies`
     are the attacker's own vehicles, used for the flanking bonus; omit them
-    and flanking scores neutral.
+    and flanking scores neutral. `moved` applies the fire-after-moving penalty.
     """
     stats = vehicle_stats(attacker.vehicle_type)
     matchup_mult, matchup_q = _matchup(attacker.vehicle_type, defender.vehicle_type)
     cover = _cover(defender)
 
-    attack_range = max(stats["attack_range"], 1)
+    min_range = stats["min_range"]
+    attack_range = max(stats["attack_range"], min_range)
     if attacker.tile and defender.tile:
         gap = distance(attacker.tile, defender.tile)
     else:
         gap = attack_range
-    # Point blank is the cleanest shot; the edge of your range is the worst.
-    range_q = min(max(1.0 - (gap - 1) / attack_range, 0.0), 1.0)
+    # The nearest distance a unit can fire at is its cleanest shot (point
+    # blank, or just outside a boat's blind spot); the edge of range the worst.
+    range_q = min(max(1.0 - (gap - min_range) / (attack_range - min_range + 1), 0.0), 1.0)
 
     raw_quality = (
         QUALITY_WEIGHTS["range"] * range_q
@@ -300,6 +320,8 @@ def damage_band(attacker, defender, allies=()):
         + QUALITY_WEIGHTS["flank"] * _flank_score(attacker, defender, allies)
     )
     quality = (raw_quality - _QUALITY_RAW_MIN) / (1.0 - _QUALITY_RAW_MIN)
+    if moved:
+        quality -= MOVED_QUALITY_PENALTY
     quality = min(max(quality, 0.0), 1.0)
 
     peak = stats["damage"] * PEAK_BONUS * matchup_mult * (1.0 - cover)
@@ -336,7 +358,7 @@ def return_fire_damage(defender, attacker, defender_allies=()):
     """
     if not in_attack_range(defender.vehicle_type, defender.tile, attacker.tile):
         return None
-    band = damage_band(defender, attacker, defender_allies)
+    band = damage_band(defender, attacker, defender_allies, moved=False)
     base = _lerp(band["min"], band["max"], RETURN_FIRE_ACCURACY)
     return max(1, round(base * RETURN_FIRE_FACTOR))
 
@@ -350,9 +372,10 @@ def attack_forecast(attacker, defender, allies=(), defender_allies=()):
     `crit_window` is the share of the aim range that crits — with a skill-based
     minigame it's the size of the window you have to hit, not a probability.
     `return_fire` is what the defender hits back with if it survives (None if
-    the attacker is outside its range).
+    the attacker is outside its range). `moved` says the fire-after-moving
+    penalty is in effect.
     """
-    band = damage_band(attacker, defender, allies)
+    band = damage_band(attacker, defender, allies, moved=attacker.has_moved)
 
     if band["min"] >= defender.health:
         lethality = "certain"
@@ -373,6 +396,7 @@ def attack_forecast(attacker, defender, allies=(), defender_allies=()):
         "target_health": defender.health,
         "lethality": lethality,
         "return_fire": return_fire_damage(defender, attacker, defender_allies),
+        "moved": attacker.has_moved,
     }
 
 
@@ -395,7 +419,7 @@ def apply_damage(attacker, defender, accuracy=DEFAULT_ACCURACY, allies=(), defen
     destroyed — including the attacker, if return fire kills it, so callers
     must check `return_fire["attacker_destroyed"]` before saving the attacker.
     """
-    band = damage_band(attacker, defender, allies)
+    band = damage_band(attacker, defender, allies, moved=attacker.has_moved)
     outcome = resolve_damage(band, accuracy)
     # Computed before the hit lands, while both vehicles are still on the board.
     counter = return_fire_damage(defender, attacker, defender_allies)
@@ -440,8 +464,35 @@ def check_game_over(player_state):
     return player_state.status
 
 
+def _choose_enemy_move(enemy, player_vehicles, candidates):
+    """
+    Where an enemy with nothing in range should move, or None to hold.
+
+    Prefers a tile it can fire from this turn (move-then-attack); failing
+    that, the tile that closes the most distance on the nearest player unit.
+    """
+    nearest = min(player_vehicles, key=lambda p: distance(enemy.tile, p.tile))
+    firing = [
+        c
+        for c in candidates
+        if any(in_attack_range(enemy.vehicle_type, c, p.tile) for p in player_vehicles)
+    ]
+    if firing:
+        return min(firing, key=lambda t: distance(t, nearest.tile))
+
+    current = distance(enemy.tile, nearest.tile)
+    closer = [c for c in candidates if distance(c, nearest.tile) < current]
+    if not closer:
+        return None
+    return min(closer, key=lambda t: distance(t, nearest.tile))
+
+
 def run_enemy_turn(player_state):
-    """Move/attack with every enemy vehicle, one simple action each."""
+    """
+    Every enemy takes a turn with the same options as the player: fire from
+    where it stands, or move and then fire (with the fire-after-moving
+    penalty), or just move.
+    """
     board_tiles = list(player_state.level.tiles.exclude(terrain_type="DOCK"))
 
     enemy_vehicles = list(
@@ -460,10 +511,35 @@ def run_enemy_turn(player_state):
         if not player_vehicles:
             break
 
-        nearest = min(player_vehicles, key=lambda p: distance(enemy.tile, p.tile))
-        targets = valid_attack_targets(enemy, [nearest])
+        # has_moved describes this enemy's latest turn, so it resets here —
+        # that's what lets an enemy tank stay dug in through the player's turn.
+        enemy.has_moved = False
+        targets = valid_attack_targets(enemy, player_vehicles)
+
+        if not targets:
+            occupied_tile_ids = {
+                v.tile_id
+                for v in player_state.vehicles.exclude(pk=enemy.pk)
+                if v.tile_id is not None
+            }
+            player_tile_ids = {p.tile_id for p in player_vehicles if p.tile_id is not None}
+            candidates = valid_move_tiles(
+                enemy, board_tiles, occupied_tile_ids, player_tile_ids
+            )
+            destination = (
+                _choose_enemy_move(enemy, player_vehicles, candidates) if candidates else None
+            )
+            if destination is not None:
+                enemy.tile = destination
+                enemy.has_moved = True
+            targets = valid_attack_targets(enemy, player_vehicles)
+
+        # Saved before attacking: return fire may delete the enemy, and
+        # apply_damage persists it only if it takes damage.
+        enemy.save()
 
         if targets:
+            target = min(targets, key=lambda p: distance(enemy.tile, p.tile))
             # Enemies take the identical resolution path as the player; their
             # fixed accuracy is the difficulty dial. Allies are re-read so a
             # unit killed by return fire earlier this turn can't flank.
@@ -472,32 +548,12 @@ def run_enemy_turn(player_state):
             )
             apply_damage(
                 enemy,
-                nearest,
+                target,
                 accuracy=ENEMY_ACCURACY,
                 allies=enemy_allies,
                 defender_allies=player_vehicles,
             )
             check_game_over(player_state)
-            continue
-
-        occupied_tile_ids = {
-            v.tile_id
-            for v in player_state.vehicles.exclude(pk=enemy.pk)
-            if v.tile_id is not None
-        }
-        player_tile_ids = {p.tile_id for p in player_vehicles if p.tile_id is not None}
-        candidates = valid_move_tiles(enemy, board_tiles, occupied_tile_ids, player_tile_ids)
-        if not candidates:
-            continue
-
-        current_distance = distance(enemy.tile, nearest.tile)
-        closer = [c for c in candidates if distance(c, nearest.tile) < current_distance]
-        if not closer:
-            continue
-
-        best_tile = min(closer, key=lambda t: distance(t, nearest.tile))
-        enemy.tile = best_tile
-        enemy.save()
 
     check_game_over(player_state)
 
@@ -516,6 +572,7 @@ def serialize_board_state(player_state):
                 "max_health": vehicle_stats(v.vehicle_type)["max_health"],
                 "is_enemy": v.is_enemy,
                 "has_acted": v.has_acted,
+                "has_moved": v.has_moved,
             }
             for v in vehicles
         ],

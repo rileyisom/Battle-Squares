@@ -94,8 +94,13 @@ def vehicle_actions(request, vehicle_id):
             for v in player_state.vehicles.exclude(pk=vehicle.pk)
             if v.tile_id is not None
         }
-        moves = combat.valid_move_tiles(
-            vehicle, board_tiles, occupied_tile_ids, _enemy_tile_ids(player_state)
+        # A unit that has moved can still fire this turn, but not move again.
+        moves = (
+            []
+            if vehicle.has_moved
+            else combat.valid_move_tiles(
+                vehicle, board_tiles, occupied_tile_ids, _enemy_tile_ids(player_state)
+            )
         )
 
         enemies = list(
@@ -117,7 +122,9 @@ def vehicle_actions(request, vehicle_id):
                     "health": vehicle.health,
                     "max_health": stats["max_health"],
                     "move_range": stats["move_range"],
+                    "min_range": stats["min_range"],
                     "attack_range": stats["attack_range"],
+                    "has_moved": vehicle.has_moved,
                 },
                 "moves": [t.id for t in moves],
                 "attack_tiles": [
@@ -155,6 +162,8 @@ def move_vehicle(request, vehicle_id):
             return json_error("It is not your turn.", 400)
         if vehicle.has_acted:
             return json_error("This vehicle has already acted this turn.", 400)
+        if vehicle.has_moved:
+            return json_error("This vehicle has already moved this turn.", 400)
 
         board_tiles = list(player_state.level.tiles.exclude(terrain_type="DOCK"))
         occupied_tile_ids = {
@@ -168,8 +177,9 @@ def move_vehicle(request, vehicle_id):
         if not any(t.id == tile_id for t in moves):
             return json_error("Invalid move.", 400)
 
+        # Moving doesn't end the unit's turn: it may still attack.
         vehicle.tile_id = tile_id
-        vehicle.has_acted = True
+        vehicle.has_moved = True
         vehicle.save()
 
         return JsonResponse({"status": "ok", "tile_id": tile_id})
@@ -257,7 +267,7 @@ def end_turn(request, level_id):
         combat.run_enemy_turn(player_state)
 
         if player_state.status == PlayerLevelState.Status.IN_PROGRESS:
-            player_state.vehicles.filter(is_enemy=False).update(has_acted=False)
+            player_state.vehicles.filter(is_enemy=False).update(has_acted=False, has_moved=False)
             player_state.turn_number += 1
             player_state.current_phase = PlayerLevelState.Phase.PLAYER
             player_state.save()
