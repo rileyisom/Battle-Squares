@@ -75,7 +75,44 @@ Bonus: **enemy accuracy becomes the difficulty dial.** Enemy attacks go through 
 2. ~~Forecast UI — widen `vehicle_actions`' `targets` to a forecast object and show it on hover~~ — done. Renders in the previously-empty side panel next to the board.
 3. ~~Hit feedback (floating numbers, crit flash)~~ — done for player attacks. A damage number rises off the target tile; crits are bigger/gold with a tile shake+flash, normal hits a quick brightness pulse. **Gap: enemy attacks still resolve during an `end_turn` that `location.reload()`s, so incoming damage shows no feedback. Closing it needs `end_turn` to return a per-attack event log and the frontend to replay it instead of reloading — its own task, likely bundled with the enemy-turn animation work.** Also note crits cannot actually occur in play yet: the default aim auto-resolves to 0.5, below the crit threshold, so the crit path won't fire until step 4 lands a real minigame.
 4. ~~The oscillating-gun minigame as the first real `AimMinigame`~~ — done as an abstract gauge (`aim_gauge.js`), not barrel art yet. A marker sweeps a meter; left edge is accuracy 0, right edge 1.0, and the rightmost slice is the crit zone drawn to the shot's actual `crit_window`, so the player aims at exactly what the server scores. Space/Fire/click resolves; Esc or Auto-aim resolves at 0.5 (the accessibility + fast-forward path). Registered for TANK/BOAT/PLANE; enemies still resolve server-side. This is the first thing that makes crits reachable in play. Art decision stands: build and tune the gauge first, only commission barrel sprites once the timing feel is locked.
-5. Return fire, then type matchups, then move-and-attack. Re-balance after each — return fire alone will shift things a lot.
+5. Return fire, then type matchups, then move-and-attack. Re-balance after each — return fire alone will shift things a lot. (Type matchups, terrain cover and flanking have since landed inside `damage_band`; superseded by the 2026-12-27 plan below.)
+
+## Gameplay plan (agreed 2026-12-27)
+
+### Why the v1 gauge was solvable
+Playtest finding: it was easy to crit every shot. Three stacking causes in v1 `aim_gauge.js`:
+- The crit zone was anchored at the right edge — exactly where the triangle-wave marker turns around — so the marker sat in gold for one contiguous stretch (≈290ms at the widest window), at the sweep's most predictable moment.
+- Fixed 650ms sweep, every shot → pure muscle memory.
+- No time limit → watch cycles until synced.
+With crit = 1.25× the band ceiling, always-crit meant +25% damage on everything and the tactical band stopped mattering.
+
+### Gauge v2 (done 2026-12-27)
+- **Random sweet spot** per shot, centered in [0.2, 0.8]. Accuracy = `1 − 2·|pos − center|`, so edges are no longer best. The gold zone is drawn at width `crit_window` centered on the sweet spot, which makes the server's existing rule (`accuracy ≥ 1 − crit_zone`) fire exactly inside the drawn zone — no server change; the accuracy seam held.
+- **~1.5 sweeps, then it fires wherever the marker is**, with a shrinking timer bar. A 350ms ready pause first (input ignored) so the player can locate the zone; the marker never starts within 0.25 of the sweet spot, and from any start it crosses the sweet spot at least once.
+- **Sweep speed from shot quality**: 800ms per pass at quality 1 → 480ms at quality 0, ±10% jitter. Tactics now set how *hard* the shot is, not only the zone width.
+- Esc / Auto-aim still resolve at 0.5 (accessibility + fast-forward), unchanged.
+- Later, not now: per-vehicle aiming styles (tank slow single pass, boat hold-and-release artillery, plane three-tap strafe) once the game is otherwise feature-complete.
+
+### Movement and vehicle identity
+- **Movement ignores paths** — only the destination is checked, so a TANK with move 2 hops a one-tile river and a BOAT crosses a land strip. Fix with BFS pathfinding through legal terrain, blocked by units; planes fly over everything. Expected to matter more than any number change: islands, rivers and chokepoints become tactics.
+- **Board size vs move ranges**: fixed ranges make a 30×30 board a slog (TANK ~15 turns to cross). Cap boards around 15×15; scale difficulty with unit count and terrain instead.
+- **Threat range (move + attack) defines identity** once move-and-attack lands. Current PLANE (move 3, range 2, top damage) would threaten 5 tiles on a 10-wide board and dominate. Target stats:
+
+| Vehicle | Move | Attack range | Role |
+| --- | --- | --- | --- |
+| TANK | 2 | 1 | Tough brawler; "dig in" bonus if it didn't move this turn |
+| BOAT | 3 (water only) | 2–3, min range 2 (can't hit adjacent) | Artillery; fast on restrictive water; blind spot means it needs cover |
+| PLANE | 4, flies over everything | 1 | Fast, fragile striker; must close in to strike |
+
+This makes the existing counter triangle spatial: BOAT out-ranges TANK, PLANE dives into BOAT's blind spot, and PLANE must come adjacent to TANK — where return fire punishes it.
+
+### Build order
+1. ~~Gauge v2~~ — done.
+2. Return fire. Also add Django unit tests for `combat.py` — the suite currently has zero tests.
+3. Pathfinding (BFS, terrain-legal, unit-blocking; planes exempt).
+4. Move-and-attack + the stat table above; firing after moving speeds the marker.
+5. Enemy attack feedback: `end_turn` returns an event log the frontend replays instead of reloading.
+6. Smarter enemy targeting: kills first, then lowest HP.
 
 ### Distance metric: Chebyshev (changed 2026-10-24)
 Movement, targeting and the enemy AI all use Chebyshev distance (diagonals cost the same as orthogonal steps) rather than Manhattan. The trigger was a playtest where attacking appeared broken: under Manhattan a diagonally adjacent enemy is two tiles away, so a tank couldn't hit it, nothing highlighted, and the click did nothing. The board visually says "adjacent", so the rule has to agree.

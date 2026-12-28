@@ -294,8 +294,8 @@
   margin-bottom: 14px;
 }
 
-/* Left edge = worst shot, right edge = best. The gradient reads dark/weak on
-   the left to bright/strong on the right so direction maps to damage. */
+/* The sweet spot moves every shot, so aim_gauge.js sets the background inline:
+   greenest at the sweet spot, reddening with distance. This is a fallback. */
 .aim-meter {
   position: relative;
   height: 26px;
@@ -306,11 +306,11 @@
   cursor: pointer;
 }
 
-/* The crit zone is anchored to the right edge, its width set to the shot's
-   real crit window, so the player aims at exactly what the server scores. */
+/* The crit zone is centered on the sweet spot (left/width set inline), its
+   width the shot's real crit window, so the player aims at exactly what the
+   server scores. */
 .aim-crit {
   position: absolute;
-  right: 0;
   top: 0;
   bottom: 0;
   background: rgba(255, 205, 70, 0.9);
@@ -326,6 +326,21 @@
   background: #fff;
   box-shadow: 0 0 6px #fff;
   pointer-events: none;
+}
+
+/* Shrinks to empty as the shot's time runs out; then it fires on its own. */
+.aim-timer {
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: #444;
+  overflow: hidden;
+}
+
+.aim-timer-fill {
+  height: 100%;
+  width: 100%;
+  background: #9ab;
 }
 
 .aim-fire {
