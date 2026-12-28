@@ -298,6 +298,49 @@ class EnemyMoveThenAttackTests(BoardTestCase):
         self.assertFalse(self.reload(enemy).has_moved)
 
 
+class EnemyTurnEventLogTests(BoardTestCase):
+    def test_move_and_attack_are_logged_in_order(self):
+        tank = self.vehicle("TANK", 2, 4)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        start_tile = enemy.tile_id
+
+        events = combat.run_enemy_turn(self.state)
+
+        self.assertEqual([e["type"] for e in events], ["move", "attack"])
+        move, attack = events
+        enemy = self.reload(enemy)
+        self.assertEqual(move["vehicle_id"], enemy.id)
+        self.assertEqual(move["from_tile_id"], start_tile)
+        self.assertEqual(move["to_tile_id"], enemy.tile_id)
+        self.assertEqual(attack["attacker_id"], enemy.id)
+        self.assertEqual(attack["target_id"], tank.id)
+        self.assertEqual(attack["target_health"], self.reload(tank).health)
+        self.assertEqual(attack["return_fire"]["attacker_health"], enemy.health)
+
+    def test_kills_are_logged_with_ids(self):
+        tank = self.vehicle("TANK", 2, 2, health=1)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        events = combat.run_enemy_turn(self.state)
+
+        self.assertEqual(events[-1]["target_id"], tank.id)
+        self.assertTrue(events[-1]["target_destroyed"])
+        self.assertIsNone(events[-1]["return_fire"])
+        self.assertEqual(events[-1]["attacker_id"], enemy.id)
+
+    def test_end_turn_returns_events_and_final_board(self):
+        self.client.force_login(self.user)
+        self.vehicle("TANK", 2, 4)
+        self.vehicle("ENEMY_TANK", 2, 1)
+
+        data = self.client.post(reverse("end_turn", args=[self.level.pk])).json()
+
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual([e["type"] for e in data["events"]], ["move", "attack"])
+        self.assertEqual(data["board"]["turn_number"], 2)
+        self.assertEqual(data["board"]["current_phase"], "PLAYER")
+
+
 class DamageResolutionTests(BoardTestCase):
     def test_crit_fires_exactly_at_the_crit_threshold(self):
         band = {"min": 10, "max": 20, "crit_damage": 25, "crit_zone": 0.1}

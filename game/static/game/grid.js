@@ -467,6 +467,12 @@ export class GameGrid {
   async endTurn() {
     if (this.gameStatus !== 'IN_PROGRESS' || this.currentPhase !== 'PLAYER') return;
 
+    // Lock the board for the enemy phase: board clicks check currentPhase.
+    this._clearSelection();
+    this.endTurnBtn.disabled = true;
+    this.currentPhase = 'ENEMY';
+    this._updateTurnIndicator();
+
     const response = await fetch(this.urls.endTurn, {
       method: 'POST',
       headers: { 'X-CSRFToken': this._getCSRF() },
@@ -474,10 +480,119 @@ export class GameGrid {
     const result = await response.json();
     if (result.status !== 'ok') {
       alert(result.message);
+      this.currentPhase = 'PLAYER';
+      this.endTurnBtn.disabled = false;
+      this._updateTurnIndicator();
       return;
     }
 
-    location.reload();
+    try {
+      await this._replayEnemyTurn(result.events || []);
+    } catch (err) {
+      console.error('Enemy turn replay failed; syncing to final state:', err);
+    }
+    // The server's final board is the truth: whatever the replay showed,
+    // positions, health and turn state end up exactly as stored.
+    this._applyBoardState(result.board);
+  }
+
+  // ---------- ENEMY TURN REPLAY ----------
+  _sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  _vehicleEl(id) {
+    return this.root.querySelector(`.vehicle[data-vehicle-id='${id}']`);
+  }
+
+  _tileEl(id) {
+    return this.root.querySelector(`.tile[data-tile-id='${id}']`);
+  }
+
+  _placeVehicle(vehicleEl, tileEl) {
+    const healthBar = this.root.querySelector(
+      `[data-health-bar-for='${vehicleEl.dataset.vehicleId}']`
+    );
+    tileEl.appendChild(vehicleEl);
+    if (healthBar) tileEl.appendChild(healthBar);
+    vehicleEl.dataset.tileId = tileEl.dataset.tileId;
+  }
+
+  _flashTile(tileEl, cls, ms) {
+    if (!tileEl) return;
+    tileEl.classList.remove(cls);
+    void tileEl.offsetWidth; // restart the animation if it's already running
+    tileEl.classList.add(cls);
+    setTimeout(() => tileEl.classList.remove(cls), ms);
+  }
+
+  async _replayEnemyTurn(events) {
+    for (const ev of events) {
+      if (ev.type === 'move') {
+        const el = this._vehicleEl(ev.vehicle_id);
+        const tile = this._tileEl(ev.to_tile_id);
+        if (!el || !tile) continue;
+        this._placeVehicle(el, tile);
+        this._flashTile(tile, 'enemy-moved', 400);
+        await this._sleep(380);
+      } else if (ev.type === 'attack') {
+        const attackerEl = this._vehicleEl(ev.attacker_id);
+        const targetEl = this._vehicleEl(ev.target_id);
+        const attackerTile = attackerEl ? attackerEl.closest('.tile') : null;
+        const targetTile = targetEl ? targetEl.closest('.tile') : null;
+
+        this._flashTile(attackerTile, 'enemy-attacking', 400);
+        await this._sleep(200);
+        this._showHit(targetTile, ev.damage, ev.is_crit);
+        if (targetEl) {
+          if (ev.target_destroyed) this._removeVehicle(targetEl);
+          else this._setHealth(ev.target_id, ev.target_health);
+        }
+        await this._sleep(450);
+
+        const counter = ev.return_fire;
+        if (counter && attackerEl) {
+          this._showHit(attackerTile, counter.damage, false);
+          if (counter.attacker_destroyed) this._removeVehicle(attackerEl);
+          else this._setHealth(ev.attacker_id, counter.attacker_health);
+          await this._sleep(450);
+        }
+      }
+    }
+  }
+
+  _applyBoardState(board) {
+    if (!board) {
+      location.reload();
+      return;
+    }
+
+    const alive = new Set(board.vehicles.map((v) => String(v.id)));
+    this.gridEl.querySelectorAll('.vehicle[data-vehicle-id]').forEach((el) => {
+      if (!alive.has(el.dataset.vehicleId)) this._removeVehicle(el);
+    });
+
+    board.vehicles.forEach((v) => {
+      const el = this._vehicleEl(v.id);
+      if (!el) return;
+      if (v.tile_id != null && el.dataset.tileId !== String(v.tile_id)) {
+        const tile = this._tileEl(v.tile_id);
+        if (tile) this._placeVehicle(el, tile);
+      }
+      this._setHealth(v.id, v.health);
+      el.classList.toggle('acted', !v.is_enemy && v.has_acted);
+    });
+
+    this.turnNumber = board.turn_number;
+    this.currentPhase = board.current_phase;
+    this.gameStatus = board.status;
+    this._updateTurnIndicator();
+
+    if (this.gameStatus !== 'IN_PROGRESS') {
+      this._showGameOver(this.gameStatus);
+    } else {
+      this.endTurnBtn.disabled = false;
+    }
   }
 
   // ---------- DRAG HANDLERS ----------

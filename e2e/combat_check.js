@@ -45,8 +45,15 @@ const { chromium } = require('playwright');
   await page.screenshot({ path: 'e2e/screenshots/4_plane_selected.png' });
 
   await page.click('#end-turn-btn');
-  await page.waitForTimeout(1000);
-  await page.waitForSelector('#turn-indicator');
+  // End Turn replays the enemy's moves and attacks in place (no page reload),
+  // so wait until control comes back (or the game ends) rather than a fixed delay.
+  await page.waitForFunction(
+    () =>
+      /Your turn/.test(document.querySelector('#turn-indicator').textContent) ||
+      !document.querySelector('#game-over-banner').classList.contains('hidden'),
+    null,
+    { timeout: 15000 }
+  );
   console.log('Turn indicator after End Turn:', await page.textContent('#turn-indicator'));
   await page.screenshot({ path: 'e2e/screenshots/5_after_end_turn.png' });
 

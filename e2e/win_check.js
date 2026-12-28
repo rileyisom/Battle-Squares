@@ -42,7 +42,8 @@ const { chromium } = require('playwright');
       // keeping damage deterministic for this regression.
       await page.waitForSelector('.aim-overlay', { timeout: 5000 });
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(300);
+      // Long enough for any return fire to play out after the hit.
+      await page.waitForTimeout(800);
       const stillThere = await enemyTank.count();
       console.log(
         `  attacked. health before=${healthBefore}, enemy tank still present after=${stillThere > 0}`
@@ -58,8 +59,15 @@ const { chromium } = require('playwright');
     }
 
     await page.click('#end-turn-btn');
-    await page.waitForTimeout(800);
-    await page.waitForSelector('#turn-indicator');
+    // End Turn replays the enemy's moves and attacks in place (no page reload),
+    // so wait until control comes back (or the game ends) rather than a fixed delay.
+    await page.waitForFunction(
+      () =>
+        /Your turn/.test(document.querySelector('#turn-indicator').textContent) ||
+        !document.querySelector('#game-over-banner').classList.contains('hidden'),
+      null,
+      { timeout: 15000 }
+    );
     console.log(`  after end turn: ${await page.textContent('#turn-indicator')}`);
   }
 

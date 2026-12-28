@@ -264,7 +264,7 @@ def end_turn(request, level_id):
         player_state.current_phase = PlayerLevelState.Phase.ENEMY
         player_state.save()
 
-        combat.run_enemy_turn(player_state)
+        events = combat.run_enemy_turn(player_state)
 
         if player_state.status == PlayerLevelState.Status.IN_PROGRESS:
             player_state.vehicles.filter(is_enemy=False).update(has_acted=False, has_moved=False)
@@ -272,7 +272,13 @@ def end_turn(request, level_id):
             player_state.current_phase = PlayerLevelState.Phase.PLAYER
             player_state.save()
 
-        return JsonResponse({"status": "ok", "board": combat.serialize_board_state(player_state)})
+        return JsonResponse(
+            {
+                "status": "ok",
+                "events": events,
+                "board": combat.serialize_board_state(player_state),
+            }
+        )
     except ValueError as e:
         return json_error(str(e), 400)
     except PlayerLevelState.DoesNotExist:

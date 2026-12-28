@@ -492,7 +492,15 @@ def run_enemy_turn(player_state):
     Every enemy takes a turn with the same options as the player: fire from
     where it stands, or move and then fire (with the fire-after-moving
     penalty), or just move.
+
+    Returns the turn as an ordered event log, so the frontend can replay it
+    (unit slides, hits, return fire) instead of reloading the page:
+      {"type": "move", "vehicle_id", "from_tile_id", "to_tile_id"}
+      {"type": "attack", "attacker_id", "target_id", "damage", "is_crit",
+       "target_destroyed", "target_health", "return_fire"}
+    `return_fire` has the same shape as in apply_damage's outcome, or None.
     """
+    events = []
     board_tiles = list(player_state.level.tiles.exclude(terrain_type="DOCK"))
 
     enemy_vehicles = list(
@@ -530,6 +538,14 @@ def run_enemy_turn(player_state):
                 _choose_enemy_move(enemy, player_vehicles, candidates) if candidates else None
             )
             if destination is not None:
+                events.append(
+                    {
+                        "type": "move",
+                        "vehicle_id": enemy.id,
+                        "from_tile_id": enemy.tile_id,
+                        "to_tile_id": destination.id,
+                    }
+                )
                 enemy.tile = destination
                 enemy.has_moved = True
             targets = valid_attack_targets(enemy, player_vehicles)
@@ -546,16 +562,31 @@ def run_enemy_turn(player_state):
             enemy_allies = list(
                 player_state.vehicles.filter(is_enemy=True).select_related("tile")
             )
-            apply_damage(
+            # Captured before apply_damage, which clears pk on deletion.
+            attacker_id, target_id = enemy.id, target.id
+            outcome = apply_damage(
                 enemy,
                 target,
                 accuracy=ENEMY_ACCURACY,
                 allies=enemy_allies,
                 defender_allies=player_vehicles,
             )
+            events.append(
+                {
+                    "type": "attack",
+                    "attacker_id": attacker_id,
+                    "target_id": target_id,
+                    "damage": outcome["damage"],
+                    "is_crit": outcome["is_crit"],
+                    "target_destroyed": outcome["destroyed"],
+                    "target_health": outcome["target_health"],
+                    "return_fire": outcome["return_fire"],
+                }
+            )
             check_game_over(player_state)
 
     check_game_over(player_state)
+    return events
 
 
 def serialize_board_state(player_state):
