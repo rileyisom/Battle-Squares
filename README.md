@@ -51,4 +51,6 @@ If you forget a password, run `python manage.py changepassword <username>`.
 python manage.py test
 ```
 
+Tests use a temporary in-memory SQLite database, so they don't need any extra Postgres setup.
+
 To run the browser checks, see `e2e/README.md`.

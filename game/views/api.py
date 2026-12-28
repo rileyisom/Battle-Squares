@@ -113,7 +113,8 @@ def vehicle_actions(request, vehicle_id):
                     t.id for t in combat.tiles_in_attack_range(vehicle, board_tiles)
                 ],
                 "targets": [
-                    combat.attack_forecast(vehicle, target, allies) for target in targets
+                    combat.attack_forecast(vehicle, target, allies, defender_allies=enemies)
+                    for target in targets
                 ],
             }
         )
@@ -197,9 +198,15 @@ def attack(request, vehicle_id):
         allies = list(
             player_state.vehicles.filter(is_enemy=False).select_related("tile")
         )
-        outcome = combat.apply_damage(vehicle, target, accuracy=accuracy, allies=allies)
-        vehicle.has_acted = True
-        vehicle.save()
+        enemies = list(player_state.vehicles.filter(is_enemy=True).select_related("tile"))
+        outcome = combat.apply_damage(
+            vehicle, target, accuracy=accuracy, allies=allies, defender_allies=enemies
+        )
+        return_fire = outcome["return_fire"]
+        # Return fire can destroy the attacker; saving it then would resurrect it.
+        if not (return_fire and return_fire["attacker_destroyed"]):
+            vehicle.has_acted = True
+            vehicle.save()
 
         game_status = combat.check_game_over(player_state)
 
@@ -211,6 +218,7 @@ def attack(request, vehicle_id):
                 "damage": outcome["damage"],
                 "is_crit": outcome["is_crit"],
                 "band": outcome["band"],
+                "return_fire": return_fire,
                 "game_status": game_status,
             }
         )

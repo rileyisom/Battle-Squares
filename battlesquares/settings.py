@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -92,6 +93,12 @@ DATABASES = {
         "PORT": os.environ.get("DB_PORT", "5432"),
     }
 }
+
+# `manage.py test` runs on a throwaway in-memory SQLite database, so tests
+# need no extra Postgres permissions (the app role can't CREATE DATABASE) and
+# never touch real data. Set TEST_WITH_POSTGRES=1 to test against Postgres.
+if sys.argv[1:2] == ["test"] and not os.environ.get("TEST_WITH_POSTGRES"):
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
 
 
 # Password validation

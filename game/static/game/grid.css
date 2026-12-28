@@ -181,6 +181,11 @@
   font-weight: 600;
 }
 
+/* Return-fire damage the player would take for this shot. */
+.forecast-counter {
+  color: #f87171;
+}
+
 /* --- Hit feedback --- */
 /* Rises off the target tile and fades. Anchored to the tile (position:
    relative already), with a high z-index so it clears neighbouring sprites

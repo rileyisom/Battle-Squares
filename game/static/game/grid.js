@@ -302,6 +302,12 @@ export class GameGrid {
         <div class="forecast-row">
           <span>Target HP</span><strong>${forecast.target_health}</strong>
         </div>
+        <div class="forecast-row" title="Damage the target hits back with if it survives">
+          <span>Return fire</span>
+          <strong class="${forecast.return_fire != null ? 'forecast-counter' : 'text-gray-400'}">
+            ${forecast.return_fire != null ? forecast.return_fire : 'None'}
+          </strong>
+        </div>
         <div class="forecast-quality">
           <div class="forecast-quality-fill ${qualityClass}" style="width: ${quality}%"></div>
         </div>
@@ -370,15 +376,26 @@ export class GameGrid {
     }
 
     if (result.target_destroyed) {
-      const healthBar = tile ? tile.querySelector(`[data-health-bar-for='${targetId}']`) : null;
-      targetVehicleEl.remove();
-      if (healthBar) healthBar.remove();
+      this._removeVehicle(targetVehicleEl);
     } else {
       this._setHealth(targetId, result.target_health);
     }
 
     attackerEl.classList.add('acted');
     this._clearSelection();
+
+    // The survivor shoots back: let the player's hit register first, then
+    // play the counter on the attacker's tile.
+    const counter = result.return_fire;
+    if (counter) {
+      await new Promise((r) => setTimeout(r, 450));
+      this._showHit(attackerEl.closest('.tile'), counter.damage, false);
+      if (counter.attacker_destroyed) {
+        this._removeVehicle(attackerEl);
+      } else {
+        this._setHealth(attackerId, counter.attacker_health);
+      }
+    }
 
     if (result.game_status !== 'IN_PROGRESS') {
       this.gameStatus = result.game_status;
@@ -407,6 +424,15 @@ export class GameGrid {
     void tileEl.offsetWidth;
     tileEl.classList.add(flashClass);
     setTimeout(() => tileEl.classList.remove(flashClass), isCrit ? 450 : 250);
+  }
+
+  _removeVehicle(vehicleEl) {
+    const tile = vehicleEl.closest('.tile');
+    const healthBar = tile
+      ? tile.querySelector(`[data-health-bar-for='${vehicleEl.dataset.vehicleId}']`)
+      : null;
+    vehicleEl.remove();
+    if (healthBar) healthBar.remove();
   }
 
   _setHealth(vehicleId, health) {

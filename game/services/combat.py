@@ -69,6 +69,17 @@ _QUALITY_RAW_MIN = sum(QUALITY_WEIGHTS[k] * QUALITY_FACTOR_MIN[k] for k in QUALI
 DEFAULT_ACCURACY = 0.5
 ENEMY_ACCURACY = 0.5
 
+# --- Return fire ----------------------------------------------------------
+# A defender that survives a hit and has the attacker inside its own range
+# shoots back. This is what makes attacking a decision rather than a freebie,
+# and what makes range stats matter: a longer-ranged unit can strike a
+# shorter-ranged one with impunity, while the shorter-ranged one has to close
+# in and eat the counter. Return fire is resolved at a fixed mid-band accuracy
+# with no crit, so it is fully deterministic and the forecast can show the
+# exact number before the player commits.
+RETURN_FIRE_FACTOR = 0.5
+RETURN_FIRE_ACCURACY = 0.5
+
 
 def base_type(vehicle_type):
     """Normalize e.g. ENEMY_TANK -> TANK to key into VEHICLE_STATS."""
@@ -123,6 +134,18 @@ def valid_move_tiles(vehicle, all_tiles, occupied_tile_ids):
     return moves
 
 
+def in_attack_range(vehicle_type, from_tile, to_tile):
+    """
+    Whether a vehicle of this type standing on `from_tile` can strike `to_tile`.
+
+    The one place attack reach is decided, so attacks, the range overlay,
+    return fire and the enemy AI can never disagree about who can hit whom.
+    """
+    if from_tile is None or to_tile is None or from_tile.id == to_tile.id:
+        return False
+    return distance(from_tile, to_tile) <= vehicle_stats(vehicle_type)["attack_range"]
+
+
 def tiles_in_attack_range(vehicle, all_tiles):
     """
     Every board tile this vehicle could strike from where it stands.
@@ -130,24 +153,16 @@ def tiles_in_attack_range(vehicle, all_tiles):
     Shown in the UI so the reach of an attack is visible even when nothing is
     standing in it, which is what makes the shape of a unit's range legible.
     """
-    stats = vehicle_stats(vehicle.vehicle_type)
-    origin = vehicle.tile
-    if origin is None:
-        return []
     return [
-        tile
-        for tile in all_tiles
-        if tile.id != origin.id and distance(origin, tile) <= stats["attack_range"]
+        tile for tile in all_tiles if in_attack_range(vehicle.vehicle_type, vehicle.tile, tile)
     ]
 
 
 def valid_attack_targets(vehicle, opposing_vehicles):
-    stats = vehicle_stats(vehicle.vehicle_type)
-    origin = vehicle.tile
     return [
         target
         for target in opposing_vehicles
-        if target.tile and distance(origin, target.tile) <= stats["attack_range"]
+        if in_attack_range(vehicle.vehicle_type, vehicle.tile, target.tile)
     ]
 
 
@@ -262,7 +277,22 @@ def resolve_damage(band, accuracy):
     return {"damage": max(1, round(damage)), "is_crit": False}
 
 
-def attack_forecast(attacker, defender, allies=()):
+def return_fire_damage(defender, attacker, defender_allies=()):
+    """
+    Damage the defender would deal back to the attacker, or None if it can't.
+
+    Depends only on positions and types (never on health), so it is the same
+    number before and after the attack lands — which is what lets the forecast
+    promise it. Whether the defender survives to fire is decided separately.
+    """
+    if not in_attack_range(defender.vehicle_type, defender.tile, attacker.tile):
+        return None
+    band = damage_band(defender, attacker, defender_allies)
+    base = _lerp(band["min"], band["max"], RETURN_FIRE_ACCURACY)
+    return max(1, round(base * RETURN_FIRE_FACTOR))
+
+
+def attack_forecast(attacker, defender, allies=(), defender_allies=()):
     """
     What the UI shows before the player commits to a shot.
 
@@ -270,6 +300,8 @@ def attack_forecast(attacker, defender, allies=()):
     forecast can never promise something the resolution won't honour.
     `crit_window` is the share of the aim range that crits — with a skill-based
     minigame it's the size of the window you have to hit, not a probability.
+    `return_fire` is what the defender hits back with if it survives (None if
+    the attacker is outside its range).
     """
     band = damage_band(attacker, defender, allies)
 
@@ -291,25 +323,44 @@ def attack_forecast(attacker, defender, allies=()):
         "quality": band["quality"],
         "target_health": defender.health,
         "lethality": lethality,
+        "return_fire": return_fire_damage(defender, attacker, defender_allies),
     }
 
 
-def apply_damage(attacker, defender, accuracy=DEFAULT_ACCURACY, allies=()):
-    """
-    Resolve one attack and persist the result.
+def _take_damage(vehicle, amount):
+    """Apply damage and persist; deletes the vehicle if destroyed. Returns destroyed."""
+    vehicle.health -= amount
+    if vehicle.health <= 0:
+        vehicle.delete()
+        return True
+    vehicle.save()
+    return False
 
-    Returns the full outcome so callers can report damage, crits and the band
-    that produced them. Deletes the defender if it was destroyed.
+
+def apply_damage(attacker, defender, accuracy=DEFAULT_ACCURACY, allies=(), defender_allies=()):
+    """
+    Resolve one attack, including any return fire, and persist the result.
+
+    Returns the full outcome so callers can report damage, crits, the band that
+    produced them and the counter-hit. Deletes whichever vehicles are
+    destroyed — including the attacker, if return fire kills it, so callers
+    must check `return_fire["attacker_destroyed"]` before saving the attacker.
     """
     band = damage_band(attacker, defender, allies)
     outcome = resolve_damage(band, accuracy)
+    # Computed before the hit lands, while both vehicles are still on the board.
+    counter = return_fire_damage(defender, attacker, defender_allies)
 
-    defender.health -= outcome["damage"]
-    destroyed = defender.health <= 0
-    if destroyed:
-        defender.delete()
-    else:
-        defender.save()
+    destroyed = _take_damage(defender, outcome["damage"])
+
+    return_fire = None
+    if counter is not None and not destroyed:
+        attacker_destroyed = _take_damage(attacker, counter)
+        return_fire = {
+            "damage": counter,
+            "attacker_destroyed": attacker_destroyed,
+            "attacker_health": 0 if attacker_destroyed else attacker.health,
+        }
 
     return {
         "damage": outcome["damage"],
@@ -317,6 +368,7 @@ def apply_damage(attacker, defender, accuracy=DEFAULT_ACCURACY, allies=()):
         "destroyed": destroyed,
         "target_health": 0 if destroyed else defender.health,
         "band": band,
+        "return_fire": return_fire,
     }
 
 
@@ -364,8 +416,18 @@ def run_enemy_turn(player_state):
 
         if targets:
             # Enemies take the identical resolution path as the player; their
-            # fixed accuracy is the difficulty dial.
-            apply_damage(enemy, nearest, accuracy=ENEMY_ACCURACY, allies=enemy_vehicles)
+            # fixed accuracy is the difficulty dial. Allies are re-read so a
+            # unit killed by return fire earlier this turn can't flank.
+            enemy_allies = list(
+                player_state.vehicles.filter(is_enemy=True).select_related("tile")
+            )
+            apply_damage(
+                enemy,
+                nearest,
+                accuracy=ENEMY_ACCURACY,
+                allies=enemy_allies,
+                defender_allies=player_vehicles,
+            )
             check_game_over(player_state)
             continue
 

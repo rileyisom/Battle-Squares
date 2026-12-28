@@ -108,7 +108,7 @@ This makes the existing counter triangle spatial: BOAT out-ranges TANK, PLANE di
 
 ### Build order
 1. ~~Gauge v2~~ — done.
-2. Return fire. Also add Django unit tests for `combat.py` — the suite currently has zero tests.
+2. ~~Return fire~~ — done. A surviving defender with the attacker in its own range hits back for 50% of a mid-band hit, no crit, so the forecast shows the exact number ("Return fire" row). Applies to both sides, including during the enemy turn, and can kill the attacker. All reach checks now go through `combat.in_attack_range`, ready for step 4's minimum range. Django unit tests added (`game/tests.py`); `manage.py test` runs on in-memory SQLite because the app's Postgres role can't create databases, and `game/__init__.py` was added so test discovery finds the app.
 3. Pathfinding (BFS, terrain-legal, unit-blocking; planes exempt).
 4. Move-and-attack + the stat table above; firing after moving speeds the marker.
 5. Enemy attack feedback: `end_turn` returns an event log the frontend replays instead of reloading.

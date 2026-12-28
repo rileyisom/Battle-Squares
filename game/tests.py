@@ -1,3 +1,224 @@
-from django.test import TestCase
+import json
 
-# Create your tests here.
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+
+from .models import Level, PlayerLevelState, PlayerVehicle, Tile
+from .services import combat
+
+
+class BoardTestCase(TestCase):
+    """
+    Builds a small hand-made board instead of using the admin level generator,
+    so every test controls terrain and positions exactly.
+    """
+
+    width = 6
+    height = 6
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("tester", password="pw")
+        self.level = Level.objects.create(name="Test", width=self.width, height=self.height)
+        self.tiles = {}
+        for y in range(self.height):
+            for x in range(self.width):
+                self.tiles[(x, y)] = Tile.objects.create(
+                    level=self.level, x=x, y=y, terrain_type=self.terrain_at(x, y)
+                )
+        self.state = PlayerLevelState.objects.create(
+            user=self.user, level=self.level, game_started=True
+        )
+
+    def terrain_at(self, x, y):
+        return Tile.TerrainType.LAND
+
+    def set_terrain(self, x, y, terrain):
+        tile = self.tiles[(x, y)]
+        tile.terrain_type = terrain
+        tile.save()
+
+    def vehicle(self, vehicle_type, x, y, health=None):
+        stats = combat.vehicle_stats(vehicle_type)
+        return PlayerVehicle.objects.create(
+            player_state=self.state,
+            tile=self.tiles[(x, y)],
+            vehicle_type=vehicle_type,
+            is_enemy=vehicle_type.startswith("ENEMY_"),
+            health=stats["max_health"] if health is None else health,
+        )
+
+    def reload(self, vehicle):
+        return PlayerVehicle.objects.filter(pk=vehicle.pk).select_related("tile").first()
+
+
+class RangeTests(BoardTestCase):
+    def test_diagonal_neighbour_is_in_range(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 3, 3)
+        self.assertEqual(combat.valid_attack_targets(tank, [enemy]), [enemy])
+
+    def test_out_of_range(self):
+        tank = self.vehicle("TANK", 0, 0)
+        enemy = self.vehicle("ENEMY_TANK", 2, 0)
+        self.assertEqual(combat.valid_attack_targets(tank, [enemy]), [])
+
+    def test_own_tile_is_never_in_range(self):
+        tile = self.tiles[(1, 1)]
+        self.assertFalse(combat.in_attack_range("TANK", tile, tile))
+
+
+class DamageResolutionTests(BoardTestCase):
+    def test_crit_fires_exactly_at_the_crit_threshold(self):
+        band = {"min": 10, "max": 20, "crit_damage": 25, "crit_zone": 0.1}
+        self.assertTrue(combat.resolve_damage(band, 0.9)["is_crit"])
+        self.assertFalse(combat.resolve_damage(band, 0.89)["is_crit"])
+
+    def test_auto_accuracy_lands_mid_band(self):
+        band = {"min": 10, "max": 20, "crit_damage": 25, "crit_zone": 0.1}
+        self.assertEqual(combat.resolve_damage(band, 0.5), {"damage": 15, "is_crit": False})
+
+    def test_accuracy_is_clamped(self):
+        self.assertEqual(combat.parse_accuracy(7), 1.0)
+        self.assertEqual(combat.parse_accuracy(-1), 0.0)
+        with self.assertRaises(ValueError):
+            combat.parse_accuracy("0.5")
+
+
+class ReturnFireTests(BoardTestCase):
+    def test_surviving_defender_in_range_returns_fire(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        expected = combat.return_fire_damage(enemy, tank)
+        self.assertIsNotNone(expected)
+
+        outcome = combat.apply_damage(tank, enemy, accuracy=0.5)
+
+        self.assertFalse(outcome["destroyed"])
+        self.assertEqual(outcome["return_fire"]["damage"], expected)
+        self.assertEqual(self.reload(tank).health, 100 - expected)
+
+    def test_return_fire_is_half_a_mid_band_hit(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        band = combat.damage_band(enemy, tank)
+        mid = (band["min"] + band["max"]) / 2
+        self.assertEqual(combat.return_fire_damage(enemy, tank), round(mid * 0.5))
+
+    def test_out_ranged_defender_cannot_return_fire(self):
+        # A boat (range 2) shelling a tank (range 1) from two tiles away.
+        self.set_terrain(2, 4, Tile.TerrainType.WATER)
+        boat = self.vehicle("BOAT", 2, 4)
+        enemy = self.vehicle("ENEMY_TANK", 2, 2)
+
+        outcome = combat.apply_damage(boat, enemy, accuracy=0.5)
+
+        self.assertIsNone(outcome["return_fire"])
+        self.assertEqual(self.reload(boat).health, 100)
+
+    def test_destroyed_defender_does_not_return_fire(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1, health=1)
+
+        outcome = combat.apply_damage(tank, enemy, accuracy=0.5)
+
+        self.assertTrue(outcome["destroyed"])
+        self.assertIsNone(outcome["return_fire"])
+        self.assertEqual(self.reload(tank).health, 100)
+
+    def test_return_fire_can_destroy_the_attacker(self):
+        tank = self.vehicle("TANK", 2, 2, health=1)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        outcome = combat.apply_damage(tank, enemy, accuracy=0.5)
+
+        self.assertTrue(outcome["return_fire"]["attacker_destroyed"])
+        self.assertIsNone(self.reload(tank))
+
+    def test_forecast_promises_the_return_fire_actually_dealt(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+        forecast = combat.attack_forecast(tank, enemy)
+
+        outcome = combat.apply_damage(tank, enemy, accuracy=0.0)
+
+        self.assertEqual(outcome["return_fire"]["damage"], forecast["return_fire"])
+
+    def test_forecast_shows_no_return_fire_when_out_of_range(self):
+        self.set_terrain(2, 4, Tile.TerrainType.WATER)
+        boat = self.vehicle("BOAT", 2, 4)
+        enemy = self.vehicle("ENEMY_TANK", 2, 2)
+        self.assertIsNone(combat.attack_forecast(boat, enemy)["return_fire"])
+
+
+class AttackApiTests(BoardTestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+
+    def post_attack(self, attacker, target, accuracy=0.5):
+        return self.client.post(
+            reverse("attack", args=[attacker.pk]),
+            data=json.dumps({"target_id": target.pk, "accuracy": accuracy}),
+            content_type="application/json",
+        )
+
+    def test_attack_reports_return_fire_and_marks_attacker_acted(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        data = self.post_attack(tank, enemy).json()
+
+        self.assertEqual(data["status"], "ok")
+        self.assertIsNotNone(data["return_fire"])
+        tank = self.reload(tank)
+        self.assertTrue(tank.has_acted)
+        self.assertEqual(tank.health, data["return_fire"]["attacker_health"])
+
+    def test_attacker_killed_by_return_fire_stays_dead(self):
+        tank = self.vehicle("TANK", 2, 2, health=1)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        data = self.post_attack(tank, enemy).json()
+
+        self.assertTrue(data["return_fire"]["attacker_destroyed"])
+        self.assertIsNone(self.reload(tank))
+        self.assertEqual(data["game_status"], "LOST")
+
+    def test_vehicle_actions_forecast_includes_return_fire(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        data = self.client.get(reverse("vehicle_actions", args=[tank.pk])).json()
+
+        forecast = data["targets"][0]
+        self.assertEqual(forecast["target_id"], enemy.pk)
+        self.assertEqual(forecast["return_fire"], combat.return_fire_damage(enemy, tank))
+
+    def test_out_of_range_attack_is_rejected(self):
+        tank = self.vehicle("TANK", 0, 0)
+        enemy = self.vehicle("ENEMY_TANK", 4, 4)
+        response = self.post_attack(tank, enemy)
+        self.assertEqual(response.status_code, 400)
+
+
+class EnemyTurnTests(BoardTestCase):
+    def test_player_unit_returns_fire_on_enemy_attack(self):
+        tank = self.vehicle("TANK", 2, 2)
+        enemy = self.vehicle("ENEMY_TANK", 2, 1)
+
+        combat.run_enemy_turn(self.state)
+
+        self.assertLess(self.reload(tank).health, 100)
+        self.assertLess(self.reload(enemy).health, 100)
+
+    def test_enemy_killed_by_return_fire_does_not_break_the_turn(self):
+        self.vehicle("TANK", 2, 2)
+        doomed = self.vehicle("ENEMY_TANK", 2, 1, health=1)
+        mover = self.vehicle("ENEMY_TANK", 5, 0)
+
+        combat.run_enemy_turn(self.state)
+
+        self.assertIsNone(self.reload(doomed))
+        # The second enemy still took its turn and stepped toward the tank.
+        self.assertNotEqual(self.reload(mover).tile_id, self.tiles[(5, 0)].id)
